@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>手势火球与烟花 - Gemini Demo</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; }
+        #video-container { 
+            position: fixed; top: 20px; left: 20px; width: 200px; height: 150px; 
+            border-radius: 10px; overflow: hidden; border: 2px solid #333; 
+            transform: scaleX(-1); z-index: 10;
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        canvas { position: absolute; top: 0; left: 0; z-index: 5; }
+        .ui {
+            position: fixed; bottom: 30px; width: 100%; text-align: center;
+            color: #fff; text-shadow: 0 0 10px #000; pointer-events: none; z-index: 10;
+        }
+        .status { color: #00ff88; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="video-container">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+
+    <canvas id="mainCanvas"></canvas>
+
+    <div class="ui">
+        移动 <span class="status">食指</span> 引导火球 | <span class="status">五指张开</span> 释放烟花
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const canvas = document.getElementById('mainCanvas');
+        const ctx = canvas.getContext('2d');
+
+        let particles = [];
+        let trailParticles = []; // 用于食指火球的粒子
+        let isHandOpen = false;
+        let lastHandState = false;
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- 粒子类 (通用) ---
+        class Particle {
+            constructor(x, y, color, speedMult = 1, type = 'firework') {
+                this.x = x;
+                this.y = y;
+                this.type = type;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = (Math.random() * 4 + 1) * speedMult;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.alpha = 1;
+                this.decay = Math.random() * 0.02 + 0.015;
+                this.color = color;
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                if(this.type === 'firework') this.vy += 0.15; // 烟花受重力
+                this.alpha -= this.decay;
+            }
+
+            draw() {
+                ctx.globalAlpha = this.alpha;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.type === 'firework' ? 2 : 3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // --- 逻辑函数 ---
+        function createFirework(x, y) {
+            const hue = Math.random() * 360;
+            for (let i = 0; i < 80; i++) {
+                particles.push(new Particle(x, y, `hsl(${hue}, 100%, 60%)`, 2));
+            }
+        }
+
+        function createTrail(x, y) {
+            // 在食指位置生成火球粒子
+            for(let i=0; i<3; i++) {
+                trailParticles.push(new Particle(x, y, '#ffaa00', 0.5, 'trail'));
+            }
+        }
+
+        function checkHandOpen(landmarks) {
+            // 计算指尖到手腕(点0)的距离
+            // 如果 5 根手指的指尖到手腕的距离都大于指根到手腕的距离，判定为张开
+            const wrist = landmarks[0];
+            const fingerTips = [8, 12, 16, 20]; // 食指、中指、无名指、小指尖
+            const fingerBases = [5, 9, 13, 17]; // 对应的指根
+            
+            let openCount = 0;
+            fingerTips.forEach((tipIdx, i) => {
+                const distTip = Math.hypot(landmarks[tipIdx].x - wrist.x, landmarks[tipIdx].y - wrist.y);
+                const distBase = Math.hypot(landmarks[fingerBases[i]].x - wrist.x, landmarks[fingerBases[i]].y - wrist.y);
+                if (distTip > distBase * 1.2) openCount++; 
+            });
+
+            return openCount >= 3; // 至少3根手指伸直视为张开
+        }
+
+        // --- 动画循环 ---
+        function animate() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // 绘制烟花粒子
+            particles = particles.filter(p => p.alpha > 0);
+            particles.forEach(p => { p.update(); p.draw(); });
+
+            // 绘制火球轨迹
+            trailParticles = trailParticles.filter(p => p.alpha > 0);
+            trailParticles.forEach(p => { p.update(); p.draw(); });
+
+            requestAnimationFrame(animate);
+        }
+        animate();
+
+        // --- MediaPipe 配置 ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                const indexTip = landmarks[8];
+                const x = (1 - indexTip.x) * canvas.width;
+                const y = indexTip.y * canvas.height;
+
+                // 1. 生成跟随火球
+                createTrail(x, y);
+
+                // 2. 检测手势状态切换
+                isHandOpen = checkHandOpen(landmarks);
+                
+                // 只有从“合拢”变为“张开”的一瞬间触发烟花
+                if (isHandOpen && !lastHandState) {
+                    createFirework(x, y);
+                }
+                lastHandState = isHandOpen;
+            } else {
+                lastHandState = false;
+            }
+        });
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        camera.start();
+    </script>
+</body>
+</html>
